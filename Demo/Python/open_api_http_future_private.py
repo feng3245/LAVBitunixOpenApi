@@ -25,9 +25,56 @@ from error_codes import ErrorCode
 from open_api_http_sign import get_auth_headers, sort_params
 import logging
 import asyncio
+import time
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s')
+
+
+
+class RateLimiter:
+    """Simple minimum-interval rate limiter for API calls."""
+
+    def __init__(self, min_interval: float = 0.25):
+        self.min_interval = min_interval
+        self._last_call = 0.0
+
+    def wait(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self._last_call
+        if elapsed < self.min_interval:
+            time.sleep(self.min_interval - elapsed)
+        self._last_call = time.monotonic()
+
+
+def _call_with_retry(
+    rate_limiter: RateLimiter,
+    func,
+    *args,
+    max_retries: int = 3,
+    base_backoff: float = 1.0,
+    **kwargs,
+):
+    for attempt in range(max_retries + 1):
+        rate_limiter.wait()
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_rate_limit = "429" in msg or "rate limit" in msg or "too many requests" in msg
+            if not is_rate_limit or attempt == max_retries:
+                raise
+            time.sleep(base_backoff * (2 ** attempt))
+
+
+def _opposite_side(side: str) -> str:
+    normalized = side.upper()
+    if normalized == "BUY":
+        return "SELL"
+    if normalized == "SELL":
+        return "BUY"
+    raise ValueError(f"Unsupported order side: {side!r}")
+
 
 class OpenApiHttpFuturePrivate:
     def __init__(self, config: Config):
@@ -225,7 +272,101 @@ class OpenApiHttpFuturePrivate:
         
         response = self.session.post(url, json=data, headers=headers)
         return self._handle_response(response)
-    
+    def close_opposite_and_place_order(
+        self,
+        symbol: str,
+        side: str,
+        order_type: str,
+        qty: str,
+        price: Optional[str] = None,
+        position_id: Optional[str] = None,
+        trade_side: str = "OPEN",
+        effect: str = "GTC",
+        reduce_only: bool = False,
+        client_id: Optional[str] = None,
+        tp_price: Optional[str] = None,
+        tp_stop_type: Optional[str] = None,
+        tp_order_type: Optional[str] = None,
+        tp_order_price: Optional[str] = None,
+        sl_price: Optional[str] = None,
+        sl_stop_type: Optional[str] = None,
+        sl_order_type: Optional[str] = None,
+        sl_order_price: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Close any open positions for `symbol` on the opposite side of `side`,
+        then place the new order using `self.place_order` under rate limiting.
+        """
+        if not hasattr(self, "_rate_limiter"):
+            self._rate_limiter = RateLimiter(min_interval=0.25)
+
+        target_side = side.upper()
+        opposite_side = _opposite_side(target_side)
+
+        # Replace `self.get_positions` with your class's actual position-fetching method
+        positions: List[Dict[str, Any]] = _call_with_retry(
+            self._rate_limiter,
+            self.get_positions,
+            symbol=symbol,
+        )
+
+        close_results: List[Dict[str, Any]] = []
+
+        for pos in positions:
+            pos_symbol = pos.get("symbol", symbol)
+            raw_pos_side = str(pos.get("side") or pos.get("positionSide") or "").upper()
+            pos_qty = float(pos.get("qty") or pos.get("size") or pos.get("positionAmt") or 0)
+
+            if pos_symbol != symbol or abs(pos_qty) == 0:
+                continue
+
+            if raw_pos_side == "LONG":
+                raw_pos_side = "BUY"
+            elif raw_pos_side == "SHORT":
+                raw_pos_side = "SELL"
+
+            if raw_pos_side == opposite_side:
+                close_resp = _call_with_retry(
+                    self._rate_limiter,
+                    self.place_order,
+                    symbol=symbol,
+                    side=target_side,
+                    order_type="MARKET",
+                    qty=str(abs(pos_qty)),
+                    position_id=pos.get("positionId") or pos.get("position_id"),
+                    trade_side="CLOSE",
+                    effect="IOC",
+                    reduce_only=True,
+                )
+                close_results.append(close_resp)
+
+        new_order_resp = _call_with_retry(
+            self._rate_limiter,
+            self.place_order,
+            symbol=symbol,
+            side=target_side,
+            order_type=order_type,
+            qty=qty,
+            price=price,
+            position_id=position_id,
+            trade_side=trade_side,
+            effect=effect,
+            reduce_only=reduce_only,
+            client_id=client_id,
+            tp_price=tp_price,
+            tp_stop_type=tp_stop_type,
+            tp_order_type=tp_order_type,
+            tp_order_price=tp_order_price,
+            sl_price=sl_price,
+            sl_stop_type=sl_stop_type,
+            sl_order_type=sl_order_type,
+            sl_order_price=sl_order_price,
+        )
+
+        return {
+            "closed_positions": close_results,
+            "order": new_order_resp,
+        }
     def cancel_orders(self, symbol: str, order_list: List[Dict[str, str]]) -> Dict[str, Any]:
         """
         Cancel multiple orders
