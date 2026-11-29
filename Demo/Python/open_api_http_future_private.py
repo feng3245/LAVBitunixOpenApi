@@ -230,8 +230,10 @@ class OpenApiHttpFuturePrivate:
         """
         quantityPrecision, pricePrecision = self.get_precision(symbol)
         qty = self.adjust_to_precision(float(qty), quantityPrecision)
-        tp_price = (self.adjust_to_precision(float(tp_price), pricePrecision) if pricePrecision > 0 else tp_price) if tp_price else tp_price
-        sl_price = self.adjust_to_precision(float(sl_price), pricePrecision) if pricePrecision > 0 else sl_price
+        if tp_price:
+            tp_price = (self.adjust_to_precision(float(tp_price), pricePrecision) if pricePrecision > 0 else tp_price) if tp_price else tp_price
+        if sl_price:
+            sl_price = self.adjust_to_precision(float(sl_price), pricePrecision) if pricePrecision > 0 else sl_price
         url = f"{self.base_url}/api/v1/futures/trade/place_order"
         data = {
             "symbol": symbol,
@@ -283,6 +285,7 @@ class OpenApiHttpFuturePrivate:
         
         opposite_side = _opposite_side(target_side)
         close_results: List[Dict[str, Any]] = []
+        print(positions)
         for pos in positions:
             pos_symbol = pos.get("symbol", symbol)
             raw_pos_side = str(
@@ -316,7 +319,7 @@ class OpenApiHttpFuturePrivate:
                     reduce_only=True,
                 )
                 close_results.append(close_resp)
-    
+        return close_results
     def close_opposite_and_place_order(
         self,
         symbol: str,
@@ -346,7 +349,7 @@ class OpenApiHttpFuturePrivate:
             self._rate_limiter = RateLimiter(min_interval=0.25)
 
         target_side = side.upper()
-        self.close_opposite_directions(symbol, target_side)
+        close_results = self.close_opposite_directions(symbol, target_side)
 
         # Replace `self.get_positions` with your class's actual position-fetching method
         
