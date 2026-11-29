@@ -314,7 +314,13 @@ class OpenApiHttpFuturePrivate:
 
         for pos in positions:
             pos_symbol = pos.get("symbol", symbol)
-            raw_pos_side = str(pos.get("side") or pos.get("positionSide") or "").upper()
+            raw_pos_side = str(
+                pos.get("side")
+                or pos.get("positionSide")
+                or pos.get("posSide")
+                or pos.get("direction")
+                or ""
+            ).upper()
             pos_qty = float(pos.get("qty") or pos.get("size") or pos.get("positionAmt") or 0)
 
             if pos_symbol != symbol or abs(pos_qty) == 0:
