@@ -272,46 +272,17 @@ class OpenApiHttpFuturePrivate:
         
         response = self.session.post(url, json=data, headers=headers)
         return self._handle_response(response)
-    def close_opposite_and_place_order(
-        self,
-        symbol: str,
-        side: str,
-        order_type: str,
-        qty: str,
-        price: Optional[str] = None,
-        position_id: Optional[str] = None,
-        trade_side: str = "OPEN",
-        effect: str = "GTC",
-        reduce_only: bool = False,
-        client_id: Optional[str] = None,
-        tp_price: Optional[str] = None,
-        tp_stop_type: Optional[str] = None,
-        tp_order_type: Optional[str] = None,
-        tp_order_price: Optional[str] = None,
-        sl_price: Optional[str] = None,
-        sl_stop_type: Optional[str] = None,
-        sl_order_type: Optional[str] = None,
-        sl_order_price: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Close any open positions for `symbol` on the opposite side of `side`,
-        then place the new order using `self.place_order` under rate limiting.
-        """
+    def close_opposite_directions(self, symbol, target_side):
         if not hasattr(self, "_rate_limiter"):
             self._rate_limiter = RateLimiter(min_interval=0.25)
-
-        target_side = side.upper()
-        opposite_side = _opposite_side(target_side)
-
-        # Replace `self.get_positions` with your class's actual position-fetching method
         positions: List[Dict[str, Any]] = _call_with_retry(
             self._rate_limiter,
-            self.get_positions,
+            self.get_pending_positions,
             symbol=symbol,
         )
-
+        
+        opposite_side = _opposite_side(target_side)
         close_results: List[Dict[str, Any]] = []
-
         for pos in positions:
             pos_symbol = pos.get("symbol", symbol)
             raw_pos_side = str(
@@ -345,6 +316,40 @@ class OpenApiHttpFuturePrivate:
                     reduce_only=True,
                 )
                 close_results.append(close_resp)
+    
+    def close_opposite_and_place_order(
+        self,
+        symbol: str,
+        side: str,
+        order_type: str,
+        qty: str,
+        price: Optional[str] = None,
+        position_id: Optional[str] = None,
+        trade_side: str = "OPEN",
+        effect: str = "GTC",
+        reduce_only: bool = False,
+        client_id: Optional[str] = None,
+        tp_price: Optional[str] = None,
+        tp_stop_type: Optional[str] = None,
+        tp_order_type: Optional[str] = None,
+        tp_order_price: Optional[str] = None,
+        sl_price: Optional[str] = None,
+        sl_stop_type: Optional[str] = None,
+        sl_order_type: Optional[str] = None,
+        sl_order_price: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Close any open positions for `symbol` on the opposite side of `side`,
+        then place the new order using `self.place_order` under rate limiting.
+        """
+        if not hasattr(self, "_rate_limiter"):
+            self._rate_limiter = RateLimiter(min_interval=0.25)
+
+        target_side = side.upper()
+        self.close_opposite_directions(symbol, target_side)
+
+        # Replace `self.get_positions` with your class's actual position-fetching method
+        
 
         new_order_resp = _call_with_retry(
             self._rate_limiter,
